@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Team Tracker</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo">◆</span> <span id="team-name">Team Tracker</span></div>
+    <nav id="tabs" class="tabs" hidden>
+      <button data-action="tab" data-tab="checkins">Check-ins</button>
+      <button data-action="tab" data-tab="subsystems">Subsystems &amp; Projects</button>
+      <button data-action="tab" data-tab="members">Members</button>
+    </nav>
+    <div id="user" class="user"></div>
+  </header>
+  <main id="app"><p class="muted center">Loading…</p></main>
+
+  <dialog id="assign-dialog">
+    <form method="dialog" id="assign-form">
+      <h2 id="assign-title">Assign</h2>
+      <p class="muted small">Tick a project to add them to it. “General” puts them on the subsystem without a specific project.</p>
+      <div id="assign-body" class="assign-body"></div>
+      <div class="row end">
+        <button value="cancel" class="btn ghost">Cancel</button>
+        <button type="button" class="btn primary" data-action="save-assign">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

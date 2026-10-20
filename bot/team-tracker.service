@@ -1,0 +1,16 @@
+# Raspberry Pi / Linux: copy to /etc/systemd/system/team-tracker.service, then
+#   sudo systemctl daemon-reload && sudo systemctl enable --now team-tracker
+[Unit]
+Description=Team Tracker Discord bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/team-tracker/bot
+ExecStart=/home/pi/team-tracker/bot/.venv/bin/python -u bot.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
