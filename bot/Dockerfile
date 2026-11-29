@@ -6,7 +6,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends sqlite3 && rm -
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY *.py schema.sql ./
-COPY .env .
 # Keep the database on a volume so it survives replacing the container.
 ENV DATABASE_PATH=/data/team-tracker.db
 VOLUME /data
