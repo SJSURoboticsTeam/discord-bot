@@ -1,0 +1,17 @@
+services:
+  team-tracker:
+    build: ./bot
+    image: team-tracker
+    container_name: team-tracker
+    restart: always
+    env_file: ./bot/.env
+    ports:
+      # Only reachable from this machine, where the reverse proxy runs.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - team-tracker-data:/data
+
+volumes:
+  team-tracker-data:
+    # Fixed name: otherwise Compose adds a project prefix and starts with an empty database.
+    name: team-tracker-data
