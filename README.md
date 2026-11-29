@@ -5,11 +5,11 @@ Weekly check-ins, subsystem summaries, and member assignments for a robotics tea
 | Part | Where it runs | What it does |
 |---|---|---|
 | `web/` | GitHub Pages (free) | Dashboard. Discord login. Shows summaries and who's missing. Leads manage subsystems, projects, members, and disciplines here. |
-| `bot/` | Any always-on machine (free VM now, Raspberry Pi later) | Discord bot. Syncs members and subsystem roles, sends the Friday check-ins and Saturday reminder, writes the summaries. |
-| `supabase/` | Supabase (free tier) | Postgres database and Discord OAuth. Row-level security means only leads and admins can edit. |
+| `bot/` | Any always-on machine (free VM now, Raspberry Pi later) | Discord bot. Syncs members and subsystem roles, sends the Friday check-ins and Saturday reminder, writes the summaries. Also holds the SQLite database and serves the dashboard's API. |
+| `supabase/` | — | The earlier Postgres schema, kept for reference. Nothing uses it. |
 
 ```
-Discord ⇄ bot (Python) ⇄ Supabase ⇄ dashboard (GitHub Pages)
+Discord ⇄ bot (Python: SQLite + API) ⇄ dashboard (GitHub Pages)
 ```
 
 ## How it works
@@ -52,7 +52,9 @@ Discord ⇄ bot (Python) ⇄ Supabase ⇄ dashboard (GitHub Pages)
 2. On the **Bot** page:
    - **Reset Token** and copy it. This is `DISCORD_TOKEN`.
    - Turn on **Server Members Intent**.
-3. On the **OAuth2** page, copy the **Client ID** and **Client Secret**. You need them in step 2.
+3. On the **OAuth2** page:
+   - Copy the **Client ID** and **Client Secret**. These are `DISCORD_CLIENT_ID` and `DISCORD_CLIENT_SECRET`.
+   - Under **Redirects**, add your API address followed by `/auth/callback`, e.g. `https://tracker-api.example.com/auth/callback`.
 4. Invite the bot:
    1. Go to **OAuth2 → URL Generator**.
    2. Select the scopes `bot` and `applications.commands`.
@@ -63,22 +65,21 @@ Discord ⇄ bot (Python) ⇄ Supabase ⇄ dashboard (GitHub Pages)
    1. Turn on **Developer Mode** (User Settings → Advanced).
    2. Right-click the server and choose **Copy Server ID**. This is `GUILD_ID`.
 
-### 2. Supabase
-1. Create a project at <https://supabase.com> (free tier).
-2. Open the **SQL Editor**, paste in all of `supabase/schema.sql`, and run it. This creates the tables and security rules, and seeds your subsystems and projects.
-3. Go to **Authentication → Sign In / Providers → Discord**. Enable it and paste the Discord Client ID and Secret.
-4. Copy the **Callback URL** Supabase shows you. In the Discord dev portal, add it under **OAuth2 → Redirects**.
-5. Go to **Authentication → URL Configuration**:
-   - Set **Site URL** to your Pages URL, e.g. `https://<github-user>.github.io/team-tracker/`.
-   - Add the same URL to **Redirect URLs**.
-6. Go to **Project Settings → API** and copy:
-   - the **Project URL**,
-   - the **anon public** key, which goes in the dashboard,
-   - the **service_role** key, which goes in the bot. Keep this one secret.
+### 2. API address
+The dashboard talks to the bot over HTTP, so the bot's machine needs an address that browsers can reach. GitHub Pages is served over HTTPS, so the API must be **HTTPS** too. The bot serves plain HTTP on port 8080; put one of these in front of it:
+- **A reverse proxy** such as Caddy, if you have a domain pointing at the machine. This is the whole Caddyfile:
+  ```
+  tracker-api.example.com {
+      reverse_proxy 127.0.0.1:8080
+  }
+  ```
+- **A tunnel** such as Cloudflare Tunnel, if the machine isn't reachable from the internet (e.g. a Pi at home).
+
+That public address is `API_PUBLIC_URL`.
 
 ### 3. Dashboard (GitHub Pages)
 1. Put this folder in a GitHub repo, e.g. `team-tracker`.
-2. Edit `web/config.js` and fill in `SUPABASE_URL` and `SUPABASE_ANON_KEY`. The anon key is safe to commit.
+2. Edit `web/config.js` and set `API_URL` to the same value as `API_PUBLIC_URL`.
 3. In the repo, go to **Settings → Pages → Source** and choose **GitHub Actions**.
 4. Push to `main`. The workflow in `.github/workflows/pages.yml` deploys `web/`.
 
@@ -90,7 +91,9 @@ pip install -r requirements.txt
 cp .env.example .env        # fill in the values
 python bot.py
 ```
-Within about 2 minutes:
+For `SESSION_SECRET`, use the output of `openssl rand -hex 32`. Set `DASHBOARD_URL` to your Pages URL.
+
+The database is created and seeded with your subsystems and projects on first start. Within about 2 minutes:
 - the members table fills,
 - the subsystem roles exist,
 - you can log into the dashboard.
@@ -101,16 +104,27 @@ To check it works end to end:
 3. Run `/summarize`.
 4. Refresh the dashboard. Your update and its summary should appear.
 
+To try it all on one computer, set `DASHBOARD_URL=http://localhost:5500/` and `API_PUBLIC_URL=http://localhost:8080`, set `API_URL` in `web/config.js` to match, add `http://localhost:8080/auth/callback` to the Discord redirects, and serve the dashboard with `python3 -m http.server 5500 -d web`.
+
 #### Free hosting now
 The bot needs a machine that's always on. Free options:
 - **Oracle Cloud Always Free** (ARM VM) or a **Google Cloud e2-micro** free-tier VM. Both ask for a card to verify your identity but don't charge. Follow the systemd steps below.
 - Your own laptop, while testing.
 
-Use **Docker** if you prefer: `docker build -t team-tracker bot && docker run -d --restart=always --env-file bot/.env team-tracker`.
+#### Docker
+Use **Docker** if you prefer:
+```bash
+docker build -t team-tracker bot
+docker run -d --name team-tracker --restart=always --env-file bot/.env \
+  -v team-tracker-data:/data -p 127.0.0.1:8080:8080 team-tracker
+```
+- `-v team-tracker-data:/data` keeps the database when you replace the container. Without a named volume, a new container starts with an empty database.
+- `-p 127.0.0.1:8080:8080` makes the API reachable only from this machine, where your reverse proxy or tunnel runs.
+- Leave `DATABASE_PATH` and `API_HOST` unset in `.env`; the image sets them.
 
 #### Raspberry Pi later
 1. Clone the repo to `/home/pi/team-tracker`.
-2. Create the venv as above.
+2. Create the venv as above. The system's SQLite must be 3.37 or newer.
 3. Copy `bot/team-tracker.service` to `/etc/systemd/system/`.
 4. Run `sudo systemctl enable --now team-tracker`.
 
@@ -121,16 +135,41 @@ Logs: `journalctl -u team-tracker -f`.
 ## Configuration (`bot/.env`)
 | Variable | Default | |
 |---|---|---|
+| `DISCORD_CLIENT_ID` | — | Turns on the dashboard API. Blank runs the bot without it |
+| `DISCORD_CLIENT_SECRET` | — | Required with the API |
+| `API_PUBLIC_URL` | — | Required with the API. Its public address |
+| `SESSION_SECRET` | — | Required with the API, 32+ characters. Changing it signs everyone out |
+| `API_HOST` / `API_PORT` | `127.0.0.1` / `8080` | Where the API listens (Docker uses `0.0.0.0`) |
+| `DATABASE_PATH` | `bot/data/team-tracker.db` | SQLite file (Docker uses `/data/team-tracker.db`) |
 | `PING_DAY` / `PING_TIME` | `fri` / `12:00` | When check-ins go out |
 | `REMINDER_DAY` / `REMINDER_TIME` | `sat` / `08:00` | Reminder for missing updates |
 | `DUE_DAY` / `DUE_TIME` | `sat` / `11:00` | Deadline (summaries generated) |
 | `TIMEZONE` | `America/Los_Angeles` | |
 | `ANNOUNCE_CHANNEL_ID` | — | Channel for "sent / closed" notices and people with DMs closed |
-| `DASHBOARD_URL` | — | Linked in the DMs |
+| `DASHBOARD_URL` | — | Linked in the DMs. Required with the API: logins return here, and only this site may use the API from a browser |
 | `REMOVE_UNASSIGNED_ROLES` | `true` | Strip a subsystem role when unassigned |
 | `ANTHROPIC_API_KEY` | — | Optional AI summaries |
 
 If you change `TIMEZONE`, change it in `web/config.js` too.
+
+## Database
+The database is one SQLite file, created from `bot/schema.sql`.
+
+```bash
+# Open a shell (Docker). Without Docker, run sqlite3 on bot/data/team-tracker.db.
+docker exec -it team-tracker sqlite3 /data/team-tracker.db
+# Back up while the bot is running, then copy the backup off the machine.
+docker exec team-tracker sqlite3 /data/team-tracker.db ".backup /data/backup.db"
+docker cp team-tracker:/data/backup.db .
+```
+- In the shell, run `PRAGMA foreign_keys = ON;` first. Otherwise deletes don't cascade and invalid references are accepted.
+- Timestamps must be written as `2026-01-31T19:00:00.000000Z` (UTC).
+- Editing `bot/schema.sql` does not change a database that already exists.
+
+## Security
+- SQLite has no users or row-level security. `bot/api.py` enforces who can do what, and anyone with access to the database file or `bot/.env` has full control.
+- Every API request needs a login from Discord, and lead/admin status is checked on each change. Logins last 7 days.
+- Changes are also refused unless the request's `Origin` is the dashboard. Browsers set this header truthfully, but other programs can fake it, so the login check is what protects the data. No web API can tell for certain that a request came from a particular front end.
 
 ## Notes
 - Every logged-in team member can **read** the dashboard. Only leads and admins can **edit**. The bot is the only thing that writes updates and summaries.

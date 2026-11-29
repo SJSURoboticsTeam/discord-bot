@@ -1,6 +1,6 @@
-// Public settings for the dashboard. The anon key is safe to publish —
-// Row Level Security in Supabase decides what each logged-in user can do.
-export const SUPABASE_URL = "https://nssucfigaugdxcqzgdkx.supabase.co";
-export const SUPABASE_ANON_KEY = "sb_publishable_q6zVskqL1KYR1p00DJC7BQ_duKF4soC";
+// Public settings for the dashboard. Nothing here is secret.
+// API_URL is the bot's API (API_PUBLIC_URL in bot/.env), without a trailing slash.
+// It must be https when the dashboard is served over https, as it is on GitHub Pages.
+export const API_URL = "https://tracker-api.example.com";
 export const TEAM_NAME = "SJSU Robotics";
 export const TIMEZONE = "America/Los_Angeles";

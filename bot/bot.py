@@ -1,7 +1,7 @@
 """Team Tracker Discord bot.
 
-* Syncs server members (and lead/admin status) into Supabase.
-* Keeps a Discord role per subsystem in sync with dashboard assignments.
+* Syncs server members (and lead/admin status) into the SQLite database.
+* Keeps a Discord role per subsystem in sync with the assignments in the database.
 * Friday noon: DMs everyone a check-in (Discord form or chat conversation).
 * Saturday 8 AM: reminds anyone who hasn't finished.
 * Saturday 11 AM: closes the week and writes per-project + per-subsystem summaries.
@@ -17,6 +17,7 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
+import api
 import config as C
 import db
 from schedule import fmt_due, fmt_short, iso, parse, slot_before, upcoming_due
@@ -33,7 +34,7 @@ CHAT_TRIGGERS = {"checkin", "check in", "check-in", "update", "/checkin"}
 
 
 def run(fn, *args, **kwargs):
-    """Run a blocking Supabase call off the event loop."""
+    """Run a blocking database call off the event loop."""
     return asyncio.to_thread(fn, *args, **kwargs)
 
 
@@ -637,12 +638,22 @@ class TrackerBot(discord.Client):
         intents.members = True  # privileged: enable "Server Members Intent" in the dev portal
         super().__init__(intents=intents)
         self.tree = app_commands.CommandTree(self)
+        self.api_runner = None
 
     async def setup_hook(self):
+        if C.API_ENABLED:
+            self.api_runner = await api.start()
+        else:
+            log.warning("Dashboard API is off — set DISCORD_CLIENT_ID to turn it on")
         self.add_dynamic_items(FormButton, ChatButton)
         await self.tree.sync(guild=GUILD)
         scheduler.start()
         role_sync.start()
+
+    async def close(self):
+        if self.api_runner:
+            await self.api_runner.cleanup()
+        await super().close()
 
 
 bot = TrackerBot()

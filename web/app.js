@@ -1,7 +1,4 @@
-import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
-import { SUPABASE_URL, SUPABASE_ANON_KEY, TEAM_NAME, TIMEZONE } from "./config.js";
-
-const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+import { API_URL, TEAM_NAME, TIMEZONE } from "./config.js";
 
 const DISCIPLINES = {
   mechanical: "Mechanical",
@@ -39,6 +36,7 @@ function esc(value) {
 }
 function localGet(k) { try { return localStorage.getItem("tt:" + k); } catch { return null; } }
 function localSet(k, v) { try { localStorage.setItem("tt:" + k, v); } catch { /* storage unavailable */ } }
+function localRemove(k) { try { localStorage.removeItem("tt:" + k); } catch { /* storage unavailable */ } }
 
 function fmtDate(iso, opts = { weekday: "long", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) {
   return new Date(iso).toLocaleString("en-US", { ...opts, timeZone: TIMEZONE });
@@ -78,20 +76,43 @@ function disciplineText(m) {
 }
 
 // =====================================================================
+// API
+// =====================================================================
+let token = localGet("token");
+
+function signOut() {
+  token = null;
+  localRemove("token");
+  location.reload();
+}
+
+// Resolves to { data, error, status } and never rejects.
+async function api(path, { method = "GET", body } = {}) {
+  const headers = { Authorization: `Bearer ${token}` };
+  if (body) headers["Content-Type"] = "application/json";
+  try {
+    const res = await fetch(API_URL + path, { method, headers, body: body && JSON.stringify(body) });
+    const data = res.status === 204 ? null : await res.json().catch(() => null);
+    if (res.ok) return { data, error: null, status: res.status };
+    if (res.status === 401) signOut(); // expired or invalid session
+    return { data, error: { message: data?.error || `Request failed (${res.status})` }, status: res.status };
+  } catch {
+    return { data: null, error: { message: "Can't reach the server. Try again in a moment." }, status: 0 };
+  }
+}
+
+const path = (...parts) => "/api/" + parts.map(encodeURIComponent).join("/");
+
+// =====================================================================
 // Data
 // =====================================================================
 async function loadAll() {
-  const results = await Promise.all([
-    sb.from("subsystems").select("*").order("sort_order").order("name"),
-    sb.from("projects").select("*").order("sort_order").order("name"),
-    sb.from("members").select("*"),
-    sb.from("subsystem_members").select("*"),
-    sb.from("project_members").select("*"),
-    sb.from("checkin_cycles").select("*").order("due_at", { ascending: false }).limit(30),
-  ]);
-  const failed = results.find((r) => r.error);
-  if (failed) toast(failed.error.message, true);
-  const [subs, projs, mems, sm, pm, cycles] = results.map((r) => r.data || []);
+  const { data, error } = await api("/api/data");
+  if (error) return toast(error.message, true); // keep whatever is already on screen
+  const {
+    subsystems: subs, projects: projs, members: mems,
+    subsystem_members: sm, project_members: pm, cycles,
+  } = data;
 
   state.subsystems = subs;
   state.projects = projs;
@@ -108,14 +129,12 @@ async function loadAll() {
 
 async function cycleData(id, force = false) {
   if (!force && state.cycleData[id]) return state.cycleData[id];
-  const [u, s, a] = await Promise.all([
-    sb.from("updates").select("*").eq("cycle_id", id).order("submitted_at"),
-    sb.from("summaries").select("*").eq("cycle_id", id),
-    sb.from("checkin_assignments").select("*"),
-  ]);
-  const failed = [u, s, a].find((r) => r.error);
-  if (failed) toast(failed.error.message, true);
-  return (state.cycleData[id] = { updates: u.data || [], summaries: s.data || [], assignments: a.data || [] });
+  const { data, error } = await api(path("cycles", id));
+  if (error) {
+    toast(error.message, true);
+    return { updates: [], summaries: [], assignments: [] }; // not cached, so it is retried
+  }
+  return (state.cycleData[id] = data);
 }
 
 async function mutate(request, okMsg) {
@@ -133,22 +152,36 @@ async function mutate(request, okMsg) {
 // =====================================================================
 // Auth + shell
 // =====================================================================
-async function boot() {
-  const { data: { session } } = await sb.auth.getSession();
-  if (!session) return renderLogin();
+// After Discord login the API sends us back here with #token=… (or #error=…).
+function finishSignIn() {
+  const params = new URLSearchParams(location.hash.slice(1));
+  if (!params.has("token") && !params.has("error")) return null;
+  history.replaceState(null, "", location.pathname + location.search);
+  if (params.has("error")) return params.get("error");
+  // Only accept a token for a login this tab started, not one pasted into a link.
+  const nonce = sessionStorage.getItem("tt:nonce");
+  sessionStorage.removeItem("tt:nonce");
+  if (!nonce || params.get("nonce") !== nonce) return "Sign-in expired. Please try again.";
+  token = params.get("token");
+  localSet("token", token);
+  return null;
+}
 
-  const meta = session.user.user_metadata || {};
-  const discordId = meta.provider_id || meta.sub;
-  const { data: me, error } = await sb.from("members").select("*").eq("discord_id", discordId).maybeSingle();
-  if (error) return renderMessage("Couldn't load your profile", error.message, true);
-  if (!me || !me.in_guild) {
+async function boot() {
+  const signInError = finishSignIn();
+  if (signInError) toast(signInError, true);
+  if (!token) return renderLogin();
+
+  const { data: me, error, status } = await api("/api/me");
+  if (status === 403) {
     return renderMessage(
       "You're not on the team roster yet",
-      `Signed in as ${meta.full_name || meta.name || "Discord user"}, but you weren't found in the Discord server. ` +
+      `Signed in as ${me?.name || "Discord user"}, but you weren't found in the Discord server. ` +
       "If you just joined, wait a couple of minutes for the bot to sync and refresh.",
       true,
     );
   }
+  if (error) return renderMessage("Couldn't load your profile", error.message, true);
   state.me = me;
   state.isLead = me.is_lead || me.is_admin;
   renderUser();
@@ -552,11 +585,13 @@ async function saveAssign() {
   const addP = [...wantP].filter((x) => !haveP.has(x));
   const delP = [...haveP].filter((x) => !wantP.has(x));
 
-  const ops = [];
-  if (addS.length) ops.push(sb.from("subsystem_members").insert(addS.map((sid) => ({ subsystem_id: sid, member_id: id }))));
-  if (addP.length) ops.push(sb.from("project_members").insert(addP.map((pid) => ({ project_id: pid, member_id: id }))));
-  if (delS.length) ops.push(sb.from("subsystem_members").delete().eq("member_id", id).in("subsystem_id", delS));
-  if (delP.length) ops.push(sb.from("project_members").delete().eq("member_id", id).in("project_id", delP));
+  const change = (kind, target, method) => api(path(kind, target, "members", id), { method });
+  const ops = [
+    ...addS.map((sid) => change("subsystems", sid, "PUT")),
+    ...addP.map((pid) => change("projects", pid, "PUT")),
+    ...delS.map((sid) => change("subsystems", sid, "DELETE")),
+    ...delP.map((pid) => change("projects", pid, "DELETE")),
+  ];
   const results = await Promise.all(ops);
   const failed = results.find((r) => r.error);
   if (failed) return toast(failed.error.message, true);
@@ -571,11 +606,12 @@ async function saveAssign() {
 // Actions
 // =====================================================================
 const actions = {
-  "sign-in": () => sb.auth.signInWithOAuth({
-    provider: "discord",
-    options: { redirectTo: location.origin + location.pathname },
-  }),
-  "sign-out": async () => { await sb.auth.signOut(); location.reload(); },
+  "sign-in": () => {
+    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+    sessionStorage.setItem("tt:nonce", nonce);
+    location.assign(`${API_URL}/auth/login?nonce=${nonce}`);
+  },
+  "sign-out": () => signOut(),
   tab: (el) => { state.tab = el.dataset.tab; localSet("tab", state.tab); render(); },
 
   refresh: async () => {
@@ -585,7 +621,7 @@ const actions = {
   },
   regenerate: async () => {
     const id = state.cycleId;
-    const { error } = await sb.from("checkin_cycles").update({ summary_requested: true }).eq("id", id);
+    const { error } = await api(path("cycles", id, "request-summary"), { method: "POST" });
     if (error) return toast(error.message, true);
     toast("Requested — the bot will refresh summaries within about a minute.");
     setTimeout(async () => {
@@ -600,18 +636,18 @@ const actions = {
     const name = document.getElementById("new-subsystem").value.trim();
     if (!name) return toast("Enter a subsystem name first.", true);
     const sort = Math.max(0, ...state.subsystems.map((s) => s.sort_order || 0)) + 1;
-    return mutate(sb.from("subsystems").insert({ name, sort_order: sort }), `Added ${name}. Its Discord role is created on the next sync.`);
+    return mutate(api("/api/subsystems", { method: "POST", body: { name, sort_order: sort } }), `Added ${name}. Its Discord role is created on the next sync.`);
   },
   "rename-subsystem": (el) => {
     const s = state.subMap[el.dataset.id];
     const name = prompt("Rename subsystem", s.name)?.trim();
     if (!name || name === s.name) return;
-    return mutate(sb.from("subsystems").update({ name }).eq("id", s.id), "Renamed. The Discord role follows on the next sync.");
+    return mutate(api(path("subsystems", s.id), { method: "PATCH", body: { name } }), "Renamed. The Discord role follows on the next sync.");
   },
   "delete-subsystem": (el) => {
     const s = state.subMap[el.dataset.id];
     if (!confirm(`Delete "${s.name}"? This also deletes its projects and all their check-in history.\n\nTip: to keep history, mark projects Inactive or Completed instead.`)) return;
-    return mutate(sb.from("subsystems").delete().eq("id", s.id), `Deleted ${s.name}.`);
+    return mutate(api(path("subsystems", s.id), { method: "DELETE" }), `Deleted ${s.name}.`);
   },
 
   "add-project": (el) => {
@@ -619,31 +655,32 @@ const actions = {
     const name = input.value.trim();
     if (!name) return toast("Enter a project name first.", true);
     const sort = Math.max(0, ...state.projects.filter((p) => p.subsystem_id === el.dataset.id).map((p) => p.sort_order || 0)) + 1;
-    return mutate(sb.from("projects").insert({ subsystem_id: el.dataset.id, name, sort_order: sort }), `Added ${name}.`);
+    const body = { subsystem_id: el.dataset.id, name, sort_order: sort };
+    return mutate(api("/api/projects", { method: "POST", body }), `Added ${name}.`);
   },
   "rename-project": (el) => {
     const p = state.projMap[el.dataset.id];
     const name = prompt("Rename project", p.name)?.trim();
     if (!name || name === p.name) return;
-    return mutate(sb.from("projects").update({ name }).eq("id", p.id), "Renamed.");
+    return mutate(api(path("projects", p.id), { method: "PATCH", body: { name } }), "Renamed.");
   },
   "delete-project": (el) => {
     const p = state.projMap[el.dataset.id];
     if (!confirm(`Delete "${p.name}" and all of its check-in history?\n\nTip: mark it Completed or Inactive to keep the history.`)) return;
-    return mutate(sb.from("projects").delete().eq("id", p.id), `Deleted ${p.name}.`);
+    return mutate(api(path("projects", p.id), { method: "DELETE" }), `Deleted ${p.name}.`);
   },
 
   "remove-proj-member": (el) => mutate(
-    sb.from("project_members").delete().eq("project_id", el.dataset.target).eq("member_id", el.dataset.member)),
+    api(path("projects", el.dataset.target, "members", el.dataset.member), { method: "DELETE" })),
   "remove-sub-member": (el) => mutate(
-    sb.from("subsystem_members").delete().eq("subsystem_id", el.dataset.target).eq("member_id", el.dataset.member)),
+    api(path("subsystems", el.dataset.target, "members", el.dataset.member), { method: "DELETE" })),
 
   "toggle-discipline": async (el) => {
     const m = state.memberMap[el.dataset.member];
     const set = new Set(m.disciplines || []);
     set.has(el.dataset.disc) ? set.delete(el.dataset.disc) : set.add(el.dataset.disc);
     const disciplines = Object.keys(DISCIPLINES).filter((d) => set.has(d));
-    const { error } = await sb.from("members").update({ disciplines }).eq("discord_id", m.discord_id);
+    const { error } = await api(path("members", m.discord_id), { method: "PATCH", body: { disciplines } });
     if (error) return toast(error.message, true);
     m.disciplines = disciplines;     // update in place so the search box keeps focus
     renderMemberRows();
@@ -656,12 +693,13 @@ const changes = {
   cycle: (el) => { state.cycleId = el.value; renderCheckins(); },
   "checkin-sub": (el) => { state.checkinSub = el.value; renderCheckins(); },
   "project-status": (el) => mutate(
-    sb.from("projects").update({ status: el.value }).eq("id", el.dataset.id), `Marked ${STATUS[el.value].toLowerCase()}.`),
+    api(path("projects", el.dataset.id), { method: "PATCH", body: { status: el.value } }),
+    `Marked ${STATUS[el.value].toLowerCase()}.`),
   "add-proj-member": (el) => el.value && mutate(
-    sb.from("project_members").insert({ project_id: el.dataset.target, member_id: el.value }),
+    api(path("projects", el.dataset.target, "members", el.value), { method: "PUT" }),
     `Added ${memberName(el.value)}.`),
   "add-sub-member": (el) => el.value && mutate(
-    sb.from("subsystem_members").insert({ subsystem_id: el.dataset.target, member_id: el.value }),
+    api(path("subsystems", el.dataset.target, "members", el.value), { method: "PUT" }),
     `Added ${memberName(el.value)}.`),
   "member-disc": (el) => { state.memberDisc = el.value; renderMemberRows(); },
   "member-sub": (el) => { state.memberSub = el.value; renderMemberRows(); },
@@ -690,8 +728,9 @@ document.addEventListener("keydown", (e) => {
   else if (e.target.id?.startsWith("new-project-")) actions["add-project"]({ dataset: { id: e.target.id.slice(12) } });
 });
 
-sb.auth.onAuthStateChange((event) => {
-  if (event === "SIGNED_OUT") location.reload();
+// Signing out in one tab signs out the others.
+window.addEventListener("storage", (e) => {
+  if (e.key === "tt:token" && !e.newValue) location.reload();
 });
 
 boot().catch((err) => {

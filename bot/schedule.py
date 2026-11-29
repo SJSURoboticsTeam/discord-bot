@@ -23,8 +23,12 @@ def slot_before(due: datetime, day: int, at: time, tz: ZoneInfo) -> datetime:
 
 
 def iso(dt: datetime) -> str:
-    """UTC ISO string with a Z suffix (safe in query strings)."""
-    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    """UTC ISO string with a Z suffix.
+
+    Always includes microseconds: SQLite compares timestamps as strings, so every
+    value must have the same width.
+    """
+    return dt.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 def parse(value: str) -> datetime:
